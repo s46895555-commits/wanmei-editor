@@ -215,22 +215,6 @@ const INIT = {"2026-03":{
   "昭昭":{editingDays:0,totalVideos:0,qualityScore:0,projectList:[{name:"大奶張",status:"達公司標準",notes:""}],qualityNotes:"大奶張：幀數感覺少，色調有點曚",aiSummary:"",aiFeedback:""},
 }};
 
-// AI polish via Vercel serverless function (Claude API, key stored server-side)
-async function callAI(editor, summary, feedback, qualityNotes, projectList) {
-  try {
-    const res = await fetch("/api/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ editor, summary, feedback, qualityNotes, projectList }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.text || null;
-  } catch {
-    return null;
-  }
-}
-
 // Fixed storage keys - won't change between updates
 const SK = "wanmei-editor-data";
 const PW_KEY = "wanmei-editor-pw";
@@ -443,35 +427,27 @@ export default function App() {
   const setNote = async (e, note) => { const ng = JSON.parse(JSON.stringify(qg)); if(!ng[e]) ng[e]={}; ng[e]["notes"]=note; setQg(ng); await save(rec,ng); };
   const getBonus = (e) => { const eg=qg[e]||{}; let t=0,c=0; QUARTERS.forEach(q=>{if(eg[q]){const g=GRADES.find(x=>x.grade===eg[q]);if(g){t+=g.pts;c++;}}}); return {est:c>0?Math.round((t/c)*4*10)/10:null}; };
 
-  const genSummary = async (editor, month) => {
-    const r = rec[month]?.[editor]; if (!r) return;
-    const key = `${editor}-${month}`;
-    setGenStatus(prev => ({...prev, [key]: "loading"}));
-    const rule = genRuleSummary(r);
-
-    const aiText = await callAI(editor, rule.summary, rule.feedback, r.qualityNotes, r.projectList);
-
-    let finalS = rule.summary, finalF = rule.feedback;
-    if (aiText) {
-      const m1 = aiText.match(/【總結】\s*([\s\S]*?)(?=【建議】|$)/);
-      const m2 = aiText.match(/【建議】\s*([\s\S]*?)$/);
-      if (m1) finalS = m1[1].trim();
-      if (m2) finalF = m2[1].trim();
+  // 保留既有評語欄位，整批只儲存一次，避免後一筆蓋掉前一筆。
+  const writeReviews = async (names, month) => {
+    const rows = { ...rec[month] };
+    const targets = names.filter(name => rows[name]);
+    if (!targets.length) return;
+    const mark = status => setGenStatus(prev => ({
+      ...prev, ...Object.fromEntries(targets.map(name => [name + "-" + month, status]))
+    }));
+    mark("loading");
+    for (const name of targets) {
+      const { summary, feedback } = genRuleSummary(rows[name]);
+      rows[name] = { ...rows[name], aiSummary: summary, aiFeedback: feedback };
     }
-
-    const nr = JSON.parse(JSON.stringify(rec));
-    if (!nr[month]) nr[month] = {};
-    if (!nr[month][editor]) nr[month][editor] = {...r};
-    nr[month][editor].aiSummary = finalS;
-    nr[month][editor].aiFeedback = finalF;
-    setRec(nr); await save(nr, qg);
-    setGenStatus(prev => ({...prev, [key]: "done"}));
+    const next = { ...rec, [month]: rows };
+    setRec(next);
+    await save(next, qg);
+    mark("done");
   };
 
-  const genAll = async (month) => {
-    const eds = editors.filter(e => rec[month]?.[e]);
-    for (const e of eds) { await genSummary(e, month); }
-  };
+  const genSummary = (editor, month) => writeReviews([editor], month);
+  const genAll = month => writeReviews(editors, month);
 
   const generateReport = () => {
     const mr = rec[reportMonth] || {};
@@ -808,7 +784,7 @@ export default function App() {
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20,flexWrap:"wrap",gap:8}}>
             <h2 className="sec-title" style={{marginBottom:0}}><span className="sec-line" />{ML[sm]}<span className="sec-line" /></h2>
             <div style={{display:"flex",gap:8}}>
-              {admin && <button onClick={() => genAll(sm)} style={S.aiBtn}>🤖 批次產生評語</button>}
+              {admin && <button onClick={() => genAll(sm)} style={S.aiBtn}>批次產生評語</button>}
               {admin && <button onClick={() => setShowEditorMgr(true)} style={{...S.aiBtn,color:"#C07850"}}>⚙ 管理夥伴</button>}
             </div>
           </div>
@@ -836,7 +812,7 @@ export default function App() {
                   <h3 style={{color:"#3D3229",fontSize:16,fontWeight:600}}>{e}</h3>
                   <div style={{display:"flex",gap:6,alignItems:"center",flexWrap:"wrap",justifyContent:"flex-end"}}>
                     {qsGrade && <span style={{fontSize:12,color:qsColor,fontWeight:700,background:qsColor+"15",padding:"2px 10px",borderRadius:10,border:`1px solid ${qsColor}33`}}>品質 {qsGrade} {qs}</span>}
-                    {admin && <button onClick={() => genSummary(e,sm)} disabled={st==="loading"} style={{...S.aiBtn,fontSize:11,padding:"3px 10px",opacity:st==="loading"?0.5:1}}>{st==="loading"?"⏳":"🤖"}</button>}
+                    {admin && <button onClick={() => genSummary(e,sm)} disabled={st==="loading"} style={{...S.aiBtn,fontSize:11,padding:"3px 10px",opacity:st==="loading"?0.5:1}}>{st==="loading"?"處理中":"產生評語"}</button>}
                     {admin && <button className="edit-btn" onClick={() => openEdit(e,sm)}>編輯</button>}
                   </div>
                 </div>
